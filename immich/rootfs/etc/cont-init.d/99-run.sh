@@ -173,12 +173,42 @@ check_vchord_extension() {
     fi
 }
 
+# Export env_vars from options.json as real environment variables for the upstream container
+export_env_vars_from_json() {
+    local json_source="/data/options.json"
+    bashio::log.info "Exporting env_vars from options.json to real environment variables..."
+
+    if [ -f "${json_source}" ] && command -v jq >/dev/null 2>&1; then
+        while IFS= read -r -d $'\0' k && IFS= read -r v; do
+            [[ "${k}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || {
+                bashio::log.warning "Skipping invalid env var name: ${k}"
+                continue
+            }
+            export "${k}=${v}"
+            if [ -d /var/run/s6/container_environment ]; then
+                printf '%s' "${v}" > "/var/run/s6/container_environment/${k}"
+            fi
+            if [ -d /run/s6/container_environment ]; then
+                printf '%s' "${v}" > "/run/s6/container_environment/${k}"
+            fi
+            bashio::log.blue "${k}=${v}"
+        done < <(jq -r '
+            def emit(k; v): "\\((k|tostring))\\u0000\\((v|tostring))";
+            (.env_vars? // [])[] as $e
+            | if ($e|type) == "object" and ($e|has("name")) and ($e|has("value")) then
+                  emit($e.name; ($e.value // ""))
+              else empty end
+        ' "${json_source}")
+    fi
+}
+
 #########################
 # Main script execution #
 #########################
 
 export_options
 validate_config
+export_env_vars_from_json
 # Always reload DB config from options (to ensure up-to-date values after export)
 export DB_USERNAME="$(bashio::config 'DB_USERNAME')"
 export DB_PASSWORD="$(bashio::config 'DB_PASSWORD')"
